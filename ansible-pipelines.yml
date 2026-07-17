@@ -1,0 +1,63 @@
+trigger:
+  - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+steps:
+# 1. Generate an SSH Key pair for VM authentication
+- script: |
+    mkdir -p ~/.ssh
+    ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa -N ""
+    chmod 600 ~/.ssh/id_rsa
+    chmod 644 ~/.ssh/id_rsa.pub
+  displayName: 'Generate SSH Key Pair'
+
+# 2. Install Terraform on the build runner
+- task: TerraformInstaller@1
+  inputs:
+    terraformVersion: 'latest'
+  displayName: 'Install Terraform'
+
+# 3. Initialize Terraform
+- task: TerraformTaskV4@4
+  inputs:
+    provider: 'azurerm'
+    command: 'init'
+    workingDirectory: '$(System.DefaultWorkingDirectory)/terraform'
+    backendServiceArm: 'Azure-Service-Connection'
+    backendAzureRmResourceGroupName: 'tfstate-rg'     # Modify to your remote state storage
+    backendAzureRmStorageAccountName: 'tfstatestor'   # Modify to your remote state storage
+    backendAzureRmContainerName: 'tfstate'
+    backendAzureRmKey: 'terraform.tfstate'
+  displayName: 'Terraform Init'
+
+# 4. Provision Azure Infrastructure
+- task: TerraformTaskV4@4
+  inputs:
+    provider: 'azurerm'
+    command: 'apply'
+    workingDirectory: '$(System.DefaultWorkingDirectory)/terraform'
+    environmentServiceNameAzureRM: 'Azure-Service-Connection'
+    commandOptions: '-auto-approve'
+  displayName: 'Terraform Apply'
+
+# 5. Extract VM IP and populate Ansible Inventory file
+- script: |
+    cd $(System.DefaultWorkingDirectory)/terraform
+    VM_IP=$(terraform output -raw public_ip)
+    echo "Extracted IP: $VM_IP"
+    echo "$VM_IP ansible_user=azureuser ansible_ssh_private_key_file=~/.ssh/id_rsa ansible_ssh_common_args='-o StrictHostKeyChecking=no'" > $(System.DefaultWorkingDirectory)/ansible/inventory.ini
+  displayName: 'Generate Ansible Dynamic Inventory'
+
+# 6. Install Ansible on the runner node
+- script: |
+    sudo apt-get update
+    sudo apt-get install -y ansible
+  displayName: 'Install Ansible'
+
+# 7. Execute Ansible Playbook configuration
+- script: |
+    cd $(System.DefaultWorkingDirectory)/ansible
+    ansible-playbook -i inventory.ini playbook.yml
+  displayName: 'Run Ansible Playbook'
